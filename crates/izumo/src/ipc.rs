@@ -174,10 +174,9 @@ pub(crate) fn attach_ipc_handler_for_url(
     handle: AppHandle,
     source_url: Option<url::Url>,
 ) {
-    let remote_urls: Vec<url::Url> = source_url
+    let urls: Vec<_> = source_url
         .into_iter()
         .chain(host.current_url(document))
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
         .collect();
 
     let scripts = handle.script_queue().clone();
@@ -207,22 +206,12 @@ pub(crate) fn attach_ipc_handler_for_url(
                 return;
             };
 
-            if !remote_urls.is_empty() {
-                let policy = REMOTE_IPC_POLICY
-                    .get_or_init(|| RwLock::new(None))
-                    .read()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone();
-                let permitted = policy
-                    .as_ref()
-                    .is_some_and(|policy| remote_urls.iter().all(|url| policy(url)));
-                if !permitted {
-                    scripts.enqueue_reply(
-                        id,
-                        Err("IPC from remote HTTP(S) chrome documents is not permitted".into()),
-                    );
-                    return;
-                }
+            if !ipc_allowed(&urls) {
+                scripts.enqueue_reply(
+                    id,
+                    Err("IPC from remote HTTP(S) chrome documents is not permitted".into()),
+                );
+                return;
             }
 
             let cmd = match message.remove("cmd") {
@@ -240,4 +229,15 @@ pub(crate) fn attach_ipc_handler_for_url(
     );
 
     host.eval(document, IPC_SHIM);
+}
+
+pub(crate) fn ipc_allowed(urls: &[url::Url]) -> bool {
+    let policy = REMOTE_IPC_POLICY
+        .get_or_init(|| RwLock::new(None))
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    urls.iter()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .all(|url| policy.as_ref().is_some_and(|policy| policy(url)))
 }

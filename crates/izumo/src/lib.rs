@@ -63,6 +63,8 @@ mod window_effects;
 /// embedder to depend on `blitz-traits` for one struct.
 #[cfg(feature = "agent-control")]
 pub use blitz_traits::profiling::DebugOptions as RuntimeDebugOptions;
+#[cfg(all(feature = "tauri-compat", target_os = "macos"))]
+pub use runtime::tauri_compat::{BlitzRuntime, builder};
 #[cfg(all(feature = "agent-control", unix))]
 #[cfg(feature = "runtime")]
 pub use runtime::{agent_control_enabled, apply_runtime_debug_options, set_agent_control_enabled};

@@ -57,7 +57,7 @@ use blitz_control_protocol::{
 use crate::TitleBarStyle;
 use crate::document::{ApplicationDocument, DocumentHost};
 use crate::ipc::attach_ipc_handler_for_url;
-use crate::{App, AppHandle, AppResult, WindowSpec};
+use crate::{App, AppResult, WindowSpec};
 #[cfg(all(feature = "diagnostics", unix))]
 use blitz_control_protocol::DiagnosticsRequest;
 #[cfg(all(feature = "agent-control", unix))]
@@ -66,6 +66,9 @@ use blitz_control_protocol::server::{
 };
 #[cfg(all(feature = "agent-control", unix))]
 use blitz_control_protocol::{AgentControlRequest, DebugError, DebugEvent, DebugResponse};
+
+#[cfg(all(feature = "tauri-compat", target_os = "macos"))]
+pub(crate) mod tauri_compat;
 
 type DocumentFactory = dyn Fn(&str) -> Result<ApplicationDocument, String> + Send + Sync + 'static;
 type RuntimeTrace = dyn Fn(&str) + Send + Sync + 'static;
@@ -262,14 +265,12 @@ enum RuntimeMessage {
 
 struct RuntimeApplication {
     blitz: RefCell<BlitzApplication<VelloWindowRenderer>>,
-    #[cfg(any(feature = "debug-control", all(feature = "agent-control", unix)))]
-    host: Arc<dyn DocumentHost>,
+    host: Option<Arc<dyn DocumentHost>>,
     #[cfg(feature = "debug-control")]
     debug_controller: Option<blitz_script::DebugController>,
     #[cfg(feature = "debug-control")]
     debug_paints: std::collections::HashMap<winit::window::WindowId, u64>,
-    app: App,
-    setup_result: Arc<Mutex<Option<AppResult>>>,
+    standalone: Option<StandaloneApp>,
     #[cfg(all(feature = "agent-control", unix))]
     receiver: Receiver<RuntimeMessage>,
     ready: bool,
@@ -289,6 +290,11 @@ struct RuntimeApplication {
     paint_revision: u64,
     #[cfg(all(feature = "agent-control", unix))]
     control_events: Arc<DiagnosticJournal>,
+}
+
+struct StandaloneApp {
+    app: App,
+    setup_result: Arc<Mutex<Option<AppResult>>>,
 }
 
 #[cfg(all(feature = "agent-control", unix))]
@@ -350,11 +356,11 @@ fn with_target_document(
                 ));
             }
             let document: &mut dyn blitz_dom::Document = child;
-            if let Some(viewport) = viewport {
-                if document.inner().viewport() != &viewport {
-                    document.inner_mut().set_viewport(viewport);
-                    document.inner_mut().resolve(0.0);
-                }
+            if let Some(viewport) = viewport
+                && document.inner().viewport() != &viewport
+            {
+                document.inner_mut().set_viewport(viewport);
+                document.inner_mut().resolve(0.0);
             }
             execute(document)
         } else {
@@ -419,7 +425,8 @@ impl RuntimeApplication {
                 },
                 url: self
                     .host
-                    .current_url(document)
+                    .as_ref()
+                    .and_then(|host| host.current_url(document))
                     .map_or_else(String::new, |url| url.to_string()),
                 title: "Chrome".into(),
                 active: true,
@@ -575,12 +582,19 @@ impl RuntimeApplication {
             )
         );
         #[cfg(feature = "diagnostics")]
-        let refresh_view = refresh_view || matches!(
-            &request.command,
-            TargetCommand::Diagnostics(DiagnosticsRequest::Evaluate { .. })
-        );
+        let refresh_view = refresh_view
+            || matches!(
+                &request.command,
+                TargetCommand::Diagnostics(DiagnosticsRequest::Evaluate { .. })
+            );
         let state = self.targets.state(&context);
-        let host = Arc::clone(&self.host);
+        let Some(host) = &self.host else {
+            return DebugResponse::Error(blitz_control_protocol::target::error(
+                "targetUnavailable",
+                "the application document is unavailable",
+            ));
+        };
+        let host = Arc::clone(host);
         let result = with_target_document(
             self.blitz.get_mut(),
             page.as_ref(),
@@ -626,6 +640,9 @@ impl RuntimeApplication {
         self.refresh_targets();
         #[cfg(feature = "diagnostics")]
         if self._agent_control.lock().unwrap().server.is_some() {
+            let Some(host) = self.host.as_ref().map(Arc::clone) else {
+                return;
+            };
             let mut routes: Vec<(TargetContext, Option<crate::targets::PageTarget>)> = Vec::new();
             if let Some(context) = self.chrome_context() {
                 routes.push((context, None));
@@ -645,7 +662,6 @@ impl RuntimeApplication {
             for (context, page) in routes {
                 let state = self.targets.state(&context);
                 let journal = &self.control_events;
-                let host = Arc::clone(&self.host);
                 with_target_document(
                     self.blitz.get_mut(),
                     page.as_ref(),
@@ -890,7 +906,7 @@ impl RuntimeApplication {
 #[cfg(feature = "debug-control")]
 impl RuntimeApplication {
     fn service_debug_controller(&mut self, event_loop: &dyn ActiveEventLoop) {
-        let Some(controller) = self.debug_controller.as_mut() else {
+        let (Some(controller), Some(host)) = (self.debug_controller.as_mut(), &self.host) else {
             return;
         };
         let blitz = self.blitz.get_mut();
@@ -905,8 +921,7 @@ impl RuntimeApplication {
         }
         let serviced = blitz.windows.values_mut().any(|view| {
             let animation_time = view.current_animation_time();
-            self.host
-                .service_debug_controller(view.doc.as_mut(), controller, animation_time)
+            host.service_debug_controller(view.doc.as_mut(), controller, animation_time)
         });
         if serviced && controller.exit_requested() {
             event_loop.exit();
@@ -928,8 +943,10 @@ impl ApplicationHandler for RuntimeApplication {
         if !self.ready {
             self.ready = true;
             runtime_trace("application setup started");
-            if let Err(error) = self.app.run_setup() {
-                *self.setup_result.lock().unwrap() = Some(Err(error));
+            if let Some(standalone) = &mut self.standalone
+                && let Err(error) = standalone.app.run_setup()
+            {
+                *standalone.setup_result.lock().unwrap() = Some(Err(error));
                 event_loop.exit();
                 return;
             }
@@ -1067,7 +1084,9 @@ impl ApplicationHandlerExtMacOS for RuntimeApplication {
 
 impl Drop for RuntimeApplication {
     fn drop(&mut self) {
-        self.app.handle().clear_native_window();
+        if let Some(standalone) = &self.standalone {
+            standalone.app.handle().clear_native_window();
+        }
         #[cfg(target_os = "macos")]
         {
             if let Some(slot) = NATIVE_WINDOW.get() {
@@ -1078,11 +1097,15 @@ impl Drop for RuntimeApplication {
     }
 }
 
-/// Create one chrome window and run the native loop on the calling thread.
-pub(crate) fn run(app: App) -> AppResult {
-    runtime_trace("application run entered");
+fn new_runtime(
+    build_event_loop: impl FnOnce() -> AppResult<winit::event_loop::EventLoop>,
+) -> AppResult<(
+    winit::event_loop::EventLoop,
+    BlitzShellProxy,
+    RuntimeApplication,
+)> {
     runtime_trace("native event-loop construction started");
-    let event_loop = create_default_event_loop();
+    let event_loop = build_event_loop()?;
     runtime_trace("native event-loop construction completed");
     let (proxy, blitz_receiver) = BlitzShellProxy::new(event_loop.create_proxy());
     #[cfg(all(feature = "agent-control", unix))]
@@ -1131,20 +1154,15 @@ pub(crate) fn run(app: App) -> AppResult {
     } else {
         None
     };
-    let mut blitz = BlitzApplication::new(proxy, blitz_receiver);
-    let handle = app.handle();
-    let _host = register_window(&handle, &mut blitz, app.window_spec())?;
-    let setup_result = Arc::new(Mutex::new(None));
+    let blitz = BlitzApplication::new(proxy.clone(), blitz_receiver);
     let application = RuntimeApplication {
         blitz: RefCell::new(blitz),
-        #[cfg(any(feature = "debug-control", all(feature = "agent-control", unix)))]
-        host: _host,
+        host: None,
         #[cfg(feature = "debug-control")]
         debug_controller,
         #[cfg(feature = "debug-control")]
         debug_paints: std::collections::HashMap::new(),
-        app,
-        setup_result: Arc::clone(&setup_result),
+        standalone: None,
         #[cfg(all(feature = "agent-control", unix))]
         receiver,
         ready: false,
@@ -1159,6 +1177,30 @@ pub(crate) fn run(app: App) -> AppResult {
         #[cfg(all(feature = "agent-control", unix))]
         control_events,
     };
+    Ok((event_loop, proxy, application))
+}
+
+/// Create one chrome window and run the native loop on the calling thread.
+pub(crate) fn run(app: App) -> AppResult {
+    runtime_trace("application run entered");
+    let (event_loop, _, mut application) = new_runtime(|| Ok(create_default_event_loop()))?;
+    let handle = app.handle();
+    let config = app.window_spec();
+    let mut document = create_document(&config.url)?;
+    attach_ipc_handler_for_url(
+        document.document.as_mut(),
+        Arc::clone(&document.host),
+        handle.clone(),
+        url::Url::parse(&config.url).ok(),
+    );
+    application.mount_window(config, document, move |native| {
+        handle.bind_native_window(native)
+    })?;
+    let setup_result = Arc::new(Mutex::new(None));
+    application.standalone = Some(StandaloneApp {
+        app,
+        setup_result: Arc::clone(&setup_result),
+    });
     runtime_trace("native event loop run_app started");
     let loop_result = event_loop.run_app(application);
     runtime_trace("native event loop run_app returned");
@@ -1209,77 +1251,79 @@ fn debug_screenshot_size_from_env() -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-fn register_window(
-    handle: &AppHandle,
-    application: &mut BlitzApplication<VelloWindowRenderer>,
-    config: WindowSpec,
-) -> AppResult<Arc<dyn DocumentHost>> {
-    runtime_trace("native window registration entered");
-    let ApplicationDocument { mut document, host } = create_document(&config.url)?;
-    attach_ipc_handler_for_url(
-        document.as_mut(),
-        Arc::clone(&host),
-        handle.clone(),
-        url::Url::parse(&config.url).ok(),
-    );
-
-    let attributes = window_attributes(&config);
-    let handle_for_creation = handle.clone();
-    let background_color = config
-        .background_color
-        .map(|[red, green, blue, alpha]| peniko::Color::from_rgba8(red, green, blue, alpha))
-        .unwrap_or(peniko::Color::WHITE);
-    // A transparent window needs transparent surface compositing and a clear
-    // frame. An opaque window uses the embedder's background color.
-    #[cfg(not(feature = "hybrid-renderer"))]
-    let renderer = if config.transparent {
-        VelloWindowRenderer::with_options(
-            anyrender_vello::VelloRendererOptions::default()
-                .composite_alpha_mode(anyrender::CompositeAlphaMode::Transparent)
-                .base_color(peniko::Color::TRANSPARENT),
-        )
-    } else {
-        VelloWindowRenderer::with_options(
-            anyrender_vello::VelloRendererOptions::default().base_color(background_color),
-        )
-    };
-    // The hybrid pipeline, same decision through its own options type.
-    //
-    // It is the renderer that can carry CSS filters: `anyrender_vello_hybrid`
-    // forwards them to `vello_hybrid`, which renders a filtered layer into an
-    // intermediate texture and applies the filter there. Classic vello has no
-    // filter parameter at all, so a build that wants `filter:` wants this one.
-    #[cfg(feature = "hybrid-renderer")]
-    let renderer = if config.transparent {
-        VelloWindowRenderer::with_options(
-            anyrender_vello_hybrid::VelloHybridRendererOptions::default()
-                .composite_alpha_mode(anyrender::CompositeAlphaMode::Transparent)
-                .base_color(peniko::Color::TRANSPARENT),
-        )
-    } else {
-        VelloWindowRenderer::with_options(
-            anyrender_vello_hybrid::VelloHybridRendererOptions::default()
-                .base_color(background_color),
-        )
-    };
-    let window = BlitzShellWindowConfig::with_attributes(document, renderer, attributes)
-        .with_on_created(move |native| {
-            // Setup runs after attributes were snapshotted. Binding replays
-            // the current visibility, including show() on a hidden window.
-            #[cfg(target_os = "macos")]
-            {
-                let slot = NATIVE_WINDOW.get_or_init(|| Mutex::new(None));
-                if let Ok(mut guard) = slot.lock() {
-                    *guard = Some(Arc::clone(&native));
-                }
-            }
-            handle_for_creation.bind_native_window(native);
-        });
-    #[cfg(target_os = "macos")]
-    NATIVE_SURFACE_TRANSPARENT.store(config.transparent, Ordering::Release);
-    application.add_window(window);
-    runtime_trace("native window queued");
-    Ok(host)
+impl RuntimeApplication {
+    fn mount_window(
+        &mut self,
+        config: WindowSpec,
+        document: ApplicationDocument,
+        bind_native: impl FnOnce(Arc<dyn winit::window::Window>) + 'static,
+    ) -> AppResult {
+        if self.host.is_some() {
+            return Err(std::io::Error::other(
+                "the native shell already has an application window",
+            )
+            .into());
+        }
+        runtime_trace("native window registration entered");
+        let attributes = window_attributes(&config);
+        let background_color = config
+            .background_color
+            .map(|[red, green, blue, alpha]| peniko::Color::from_rgba8(red, green, blue, alpha))
+            .unwrap_or(peniko::Color::WHITE);
+        // A transparent window needs transparent surface compositing and a clear
+        // frame. An opaque window uses the embedder's background color.
+        #[cfg(not(feature = "hybrid-renderer"))]
+        let renderer = if config.transparent {
+            VelloWindowRenderer::with_options(
+                anyrender_vello::VelloRendererOptions::default()
+                    .composite_alpha_mode(anyrender::CompositeAlphaMode::Transparent)
+                    .base_color(peniko::Color::TRANSPARENT),
+            )
+        } else {
+            VelloWindowRenderer::with_options(
+                anyrender_vello::VelloRendererOptions::default().base_color(background_color),
+            )
+        };
+        // The hybrid pipeline, same decision through its own options type.
+        //
+        // It is the renderer that can carry CSS filters: `anyrender_vello_hybrid`
+        // forwards them to `vello_hybrid`, which renders a filtered layer into an
+        // intermediate texture and applies the filter there. Classic vello has no
+        // filter parameter at all, so a build that wants `filter:` wants this one.
+        #[cfg(feature = "hybrid-renderer")]
+        let renderer = if config.transparent {
+            VelloWindowRenderer::with_options(
+                anyrender_vello_hybrid::VelloHybridRendererOptions::default()
+                    .composite_alpha_mode(anyrender::CompositeAlphaMode::Transparent)
+                    .base_color(peniko::Color::TRANSPARENT),
+            )
+        } else {
+            VelloWindowRenderer::with_options(
+                anyrender_vello_hybrid::VelloHybridRendererOptions::default()
+                    .base_color(background_color),
+            )
+        };
+        let window =
+            BlitzShellWindowConfig::with_attributes(document.document, renderer, attributes)
+                .with_on_created(move |native| {
+                    // Setup runs after attributes were snapshotted. Binding replays
+                    // the current visibility, including show() on a hidden window.
+                    #[cfg(target_os = "macos")]
+                    {
+                        let slot = NATIVE_WINDOW.get_or_init(|| Mutex::new(None));
+                        if let Ok(mut guard) = slot.lock() {
+                            *guard = Some(Arc::clone(&native));
+                        }
+                    }
+                    bind_native(native);
+                });
+        #[cfg(target_os = "macos")]
+        NATIVE_SURFACE_TRANSPARENT.store(config.transparent, Ordering::Release);
+        self.blitz.get_mut().add_window(window);
+        self.host = Some(document.host);
+        runtime_trace("native window queued");
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "macos")]
