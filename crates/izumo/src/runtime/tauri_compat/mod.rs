@@ -33,8 +33,10 @@ use tauri_utils::Theme;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent as WinitWindowEvent;
 use winit::event_loop::ActiveEventLoop;
-use winit::event_loop::pump_events::EventLoopExtPumpEvents;
+#[cfg(target_os = "macos")]
 use winit::platform::macos::{ApplicationHandlerExtMacOS, EventLoopBuilderExtMacOS};
+#[cfg(windows)]
+use winit::platform::windows::EventLoopBuilderExtWindows;
 
 use self::webview::{BlitzWebviewDispatcher, prepare_pending_webview};
 use self::window::{BlitzWindowDispatcher, NativeWindowState};
@@ -156,6 +158,7 @@ impl<T: UserEvent> Drop for TauriApplication<T> {
 }
 
 impl<T: UserEvent> ApplicationHandler for TauriApplication<T> {
+    #[cfg(target_os = "macos")]
     fn macos_handler(&mut self) -> Option<&mut dyn ApplicationHandlerExtMacOS> {
         Some(self)
     }
@@ -245,6 +248,7 @@ impl<T: UserEvent> ApplicationHandler for TauriApplication<T> {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl<T: UserEvent> ApplicationHandlerExtMacOS for TauriApplication<T> {
     fn standard_key_binding(
         &mut self,
@@ -329,12 +333,31 @@ fn register_window<T: UserEvent, F: Fn(RawWindow) + Send + 'static>(
             if let Some(position) = state_for_creation.pending_position.lock().unwrap().take() {
                 native.set_outer_position(position);
             }
-            *native_slot = Some(native);
+            *native_slot = Some(Arc::clone(&native));
             drop(native_slot);
             if let Some(callback) = after_window_creation {
+                #[cfg(windows)]
+                {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    let hwnd = native
+                        .window_handle()
+                        .ok()
+                        .and_then(|handle| match handle.as_raw() {
+                            RawWindowHandle::Win32(win32) => Some(win32.hwnd.get()),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    callback(RawWindow {
+                        hwnd,
+                        _marker: &PhantomData,
+                    });
+                }
+                #[cfg(target_os = "macos")]
                 callback(RawWindow {
                     _marker: &PhantomData,
                 });
+                #[cfg(not(any(target_os = "macos", windows)))]
+                let _ = (callback, &native);
             }
         })
         .map_err(Error::CreateWebview)?;
@@ -633,18 +656,22 @@ impl<T: UserEvent> fmt::Debug for BlitzRuntime<T> {
     }
 }
 
-impl<T: UserEvent> Runtime<T> for BlitzRuntime<T> {
-    type WindowDispatcher = BlitzWindowDispatcher<T>;
-    type WebviewDispatcher = BlitzWebviewDispatcher<T, Self>;
-    type Handle = BlitzRuntimeHandle<T>;
-    type EventLoopProxy = BlitzEventLoopProxy<T>;
-
-    fn new(_args: RuntimeInitArgs) -> tauri_runtime::Result<Self> {
+impl<T: UserEvent> BlitzRuntime<T> {
+    fn new_with_any_thread(_args: RuntimeInitArgs, any_thread: bool) -> tauri_runtime::Result<Self> {
         let (event_loop, proxy, inner) = new_runtime(|| {
+            #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_mut))]
             let mut builder = winit::event_loop::EventLoop::builder();
-            builder.with_default_menu(false);
-            let offscreen = std::env::args_os().any(|arg| arg == "--offscreen");
-            builder.with_activate_ignoring_other_apps(!offscreen);
+            #[cfg(target_os = "macos")]
+            {
+                let _ = any_thread;
+                builder.with_default_menu(false);
+                let offscreen = std::env::args_os().any(|arg| arg == "--offscreen");
+                builder.with_activate_ignoring_other_apps(!offscreen);
+            }
+            #[cfg(windows)]
+            if any_thread {
+                EventLoopBuilderExtWindows::with_any_thread(&mut builder, true);
+            }
             let event_loop = builder.build()?;
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
             Ok(event_loop)
@@ -678,6 +705,29 @@ impl<T: UserEvent> Runtime<T> for BlitzRuntime<T> {
             application: RefCell::new(Some(application)),
             context,
         })
+    }
+}
+
+impl<T: UserEvent> Runtime<T> for BlitzRuntime<T> {
+    type WindowDispatcher = BlitzWindowDispatcher<T>;
+    type WebviewDispatcher = BlitzWebviewDispatcher<T, Self>;
+    type Handle = BlitzRuntimeHandle<T>;
+    type EventLoopProxy = BlitzEventLoopProxy<T>;
+
+    fn new(args: RuntimeInitArgs) -> tauri_runtime::Result<Self> {
+        Self::new_with_any_thread(args, false)
+    }
+
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        target_os = "dragonfly",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    fn new_any_thread(args: RuntimeInitArgs) -> tauri_runtime::Result<Self> {
+        Self::new_with_any_thread(args, true)
     }
 
     fn create_proxy(&self) -> Self::EventLoopProxy {
@@ -764,9 +814,9 @@ impl<T: UserEvent> Runtime<T> for BlitzRuntime<T> {
     fn run_iteration<F: FnMut(RunEvent<T>) + 'static>(&mut self, callback: F) {
         if let Some(application) = self.application.get_mut() {
             application.callback = Some(Box::new(callback));
-            let _ = self
-                .event_loop
-                .pump_app_events(Some(std::time::Duration::ZERO), application);
+            if let Some(pump) = self.event_loop.pump_events_ext() {
+                let _ = pump.pump_app_events(Some(std::time::Duration::ZERO), application);
+            }
         }
     }
 
@@ -784,13 +834,14 @@ impl<T: UserEvent> Runtime<T> for BlitzRuntime<T> {
             .expect("Blitz runtime application already consumed");
         application.callback = Some(Box::new(callback));
         runtime_trace("native event loop run_app started");
-        if let Err(error) = self.event_loop.run_app(application) {
+        if let Err(error) = self.event_loop.run_app(Box::new(application)) {
             eprintln!("izumo: event loop failed: {error}");
         }
         runtime_trace("native event loop run_app returned");
     }
 }
 
+#[cfg(target_os = "macos")]
 fn set_activation_policy(policy: tauri_runtime::ActivationPolicy) {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use tauri_runtime::ActivationPolicy;

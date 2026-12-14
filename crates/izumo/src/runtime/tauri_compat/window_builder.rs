@@ -1,10 +1,16 @@
 use tauri_runtime::Icon;
-use tauri_runtime::dpi::{Position, Size};
+#[cfg(target_os = "macos")]
+use tauri_runtime::dpi::Position;
+use tauri_runtime::dpi::Size;
 use tauri_runtime::window::{WindowBuilder, WindowBuilderBase, WindowSizeConstraints};
+#[cfg(target_os = "macos")]
+use tauri_utils::TitleBarStyle;
+use tauri_utils::Theme;
+#[cfg(target_os = "macos")]
+use tauri_utils::config::LogicalPosition;
 use tauri_utils::config::{
-    Color, LogicalPosition, PreventOverflowConfig, PreventOverflowMargin, WindowConfig,
+    Color, PreventOverflowConfig, PreventOverflowMargin, WindowConfig,
 };
-use tauri_utils::{Theme, TitleBarStyle};
 
 /// Renderer-neutral window attributes retained until the native Blitz window is created.
 #[derive(Debug, Clone)]
@@ -187,6 +193,21 @@ impl WindowBuilder for BlitzWindowBuilder {
 
     fn shadow(mut self, value: bool) -> Self {
         self.config.shadow = value;
+        self
+    }
+
+    #[cfg(windows)]
+    fn owner(self, _owner: windows::Win32::Foundation::HWND) -> Self {
+        self
+    }
+
+    #[cfg(windows)]
+    fn parent(self, _parent: windows::Win32::Foundation::HWND) -> Self {
+        self
+    }
+
+    #[cfg(windows)]
+    fn drag_and_drop(self, _enabled: bool) -> Self {
         self
     }
 

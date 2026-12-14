@@ -47,9 +47,9 @@ mod runtime;
 mod surfaces;
 #[cfg(feature = "runtime")]
 pub use surfaces::{PageSurface, SurfaceEvent, set_page_surface_hooks};
-#[cfg(all(feature = "runtime", feature = "agent-control", unix))]
+#[cfg(all(feature = "runtime", feature = "agent-control"))]
 mod targets;
-#[cfg(all(feature = "runtime", feature = "agent-control", unix))]
+#[cfg(all(feature = "runtime", feature = "agent-control"))]
 pub use targets::{
     PageTarget, set_page_diagnostics_handler, set_page_navigation_handler, set_page_target_provider,
 };
@@ -63,10 +63,9 @@ mod window_effects;
 /// embedder to depend on `blitz-traits` for one struct.
 #[cfg(feature = "agent-control")]
 pub use blitz_traits::profiling::DebugOptions as RuntimeDebugOptions;
-#[cfg(all(feature = "tauri-compat", target_os = "macos"))]
+#[cfg(feature = "tauri-compat")]
 pub use runtime::tauri_compat::{BlitzRuntime, builder};
-#[cfg(all(feature = "agent-control", unix))]
-#[cfg(feature = "runtime")]
+#[cfg(all(feature = "agent-control", feature = "runtime"))]
 pub use runtime::{agent_control_enabled, apply_runtime_debug_options, set_agent_control_enabled};
 #[cfg(feature = "agent-control")]
 #[cfg(feature = "runtime")]

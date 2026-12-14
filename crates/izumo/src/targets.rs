@@ -1,3 +1,5 @@
+#![cfg_attr(not(unix), allow(dead_code))]
+
 use std::sync::{Arc, OnceLock, RwLock};
 
 use blitz_control_protocol::in_process::DocumentControl;

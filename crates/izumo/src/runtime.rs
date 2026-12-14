@@ -67,7 +67,7 @@ use blitz_control_protocol::server::{
 #[cfg(all(feature = "agent-control", unix))]
 use blitz_control_protocol::{AgentControlRequest, DebugError, DebugEvent, DebugResponse};
 
-#[cfg(all(feature = "tauri-compat", target_os = "macos"))]
+#[cfg(feature = "tauri-compat")]
 pub(crate) mod tauri_compat;
 
 type DocumentFactory = dyn Fn(&str) -> Result<ApplicationDocument, String> + Send + Sync + 'static;
@@ -193,6 +193,34 @@ pub fn apply_runtime_debug_options(
         }
     }
     Ok(())
+}
+
+/// Enable or disable the local agent-control interface at runtime.
+#[cfg(all(feature = "agent-control", not(unix)))]
+pub fn set_agent_control_enabled(enabled: bool) -> std::io::Result<()> {
+    if enabled {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "local agent-control socket listener requires a Unix target",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the local agent-control interface is currently listening.
+#[cfg(all(feature = "agent-control", not(unix)))]
+pub fn agent_control_enabled() -> bool {
+    false
+}
+
+/// Apply both debug capabilities as one runtime category decision.
+#[cfg(all(feature = "agent-control", not(unix)))]
+pub fn apply_runtime_debug_options(
+    options: blitz_traits::profiling::DebugOptions,
+) -> std::io::Result<()> {
+    set_deep_profiling_permitted(options.effective_deep_profiling());
+    set_agent_control_enabled(options.inspection_and_agent_control)
 }
 
 /// Permit or forbid the intrusive performance collectors shipped with the
@@ -1202,7 +1230,7 @@ pub(crate) fn run(app: App) -> AppResult {
         setup_result: Arc::clone(&setup_result),
     });
     runtime_trace("native event loop run_app started");
-    let loop_result = event_loop.run_app(application);
+    let loop_result = event_loop.run_app(Box::new(application));
     runtime_trace("native event loop run_app returned");
     if let Some(result) = setup_result.lock().unwrap().take() {
         result?;

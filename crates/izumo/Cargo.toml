@@ -51,7 +51,9 @@ libc = "0.2"
 raw-window-handle = "0.6"
 url = "2"
 winit = "0.31.0-beta.3"
-nagoya = { version = "^0.1", features = ["std"], optional = true }
+tauri = { version = "^2.13", default-features = false, optional = true }
+tauri-runtime = { version = "^2.13", optional = true }
+tauri-utils = { version = "^2.11", optional = true }
 
 [features]
 default = ["agent-control", "runtime"]
@@ -62,8 +64,7 @@ tauri-compat = [
     "dep:tauri",
     "dep:tauri-runtime",
     "dep:tauri-utils",
-    "objc2-app-kit/NSApplication",
-    "objc2-app-kit/NSRunningApplication",
+    "dep:windows",
 ]
 # Native windows and the event loop. App and its document-thread ingress live
 # behind this feature; the renderer is enabled only for window consumers.
@@ -82,13 +83,12 @@ runtime = [
 agent-control = [
     "blitz-control-protocol/engine",
     "blitz-control-protocol/server",
-    "blitz-shell/debug-control",
+    "blitz-shell?/debug-control",
     "dep:blitz-control-protocol",
     "dep:blitz-dom",
     "dep:blitz-traits",
-    "dep:nagoya",
 ]
-debug-control = ["blitz-script/debug-control", "blitz-shell/debug-control"]
+debug-control = ["blitz-script/debug-control", "blitz-shell?/debug-control"]
 # Collection, which is where the expense is. The offscreen renderer, the
 # snapshot readers and the frame metrics are all `blitz-control-protocol`'s
 # `capture`; a shipping build that leaves this off carries none of them.
@@ -118,10 +118,10 @@ macos-private-api = ["runtime", "tauri?/macos-private-api", "tauri-runtime?/maco
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 blitz-dom = { package = "ps-blitz-dom", version = "^0.7.0", features = ["system-fonts"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation"], optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-tauri = { version = "^2.13", default-features = false, optional = true }
-tauri-runtime = { version = "^2.13", optional = true }
-tauri-utils = { version = "^2.11", optional = true }
 window-vibrancy = "0.8.0"
 
 # AppKit, for the window backdrop.
@@ -141,9 +141,11 @@ features = [
     "std",
     "objc2-core-foundation",
     "objc2-quartz-core",
+    "NSApplication",
     "NSColor",
     "NSGlassEffectView",
     "NSResponder",
+    "NSRunningApplication",
     "NSUserInterfaceItemIdentification",
     "NSView",
     "NSVisualEffectView",

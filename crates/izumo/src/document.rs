@@ -60,7 +60,7 @@ pub trait DocumentHost: Send + Sync + 'static {
         animation_time: f64,
     ) -> bool;
 
-    #[cfg(all(feature = "agent-control", unix))]
+    #[cfg(feature = "agent-control")]
     fn agent(
         &self,
         document: &mut dyn Document,
@@ -70,7 +70,7 @@ pub trait DocumentHost: Send + Sync + 'static {
 
     /// Handle capture, snapshot, metrics and idle requests using the target's
     /// retained control state. Advance revisions as each observation requires.
-    #[cfg(all(feature = "diagnostics", unix))]
+    #[cfg(feature = "diagnostics")]
     fn diagnostics(
         &self,
         document: &mut dyn Document,
@@ -79,7 +79,7 @@ pub trait DocumentHost: Send + Sync + 'static {
     ) -> blitz_control_protocol::DebugResponse;
 
     /// Read ordered console and error streams, retaining cursor and loss data.
-    #[cfg(all(feature = "diagnostics", unix))]
+    #[cfg(feature = "diagnostics")]
     fn diagnostic_batch(
         &self,
         document: &dyn Document,

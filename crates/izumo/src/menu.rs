@@ -23,8 +23,11 @@ pub mod menu_id {
 /// On macOS, install this on the main thread with [`AppBuilder::menu`]. Other
 /// platforms currently leave the native menu bar unchanged.
 pub struct MenuBar {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     application_name: String,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     handlers: HashMap<String, Rc<dyn Fn() + 'static>>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     overrides: HashMap<String, Rc<dyn Fn() + 'static>>,
 }
 
