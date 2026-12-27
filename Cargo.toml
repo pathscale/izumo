@@ -10,3 +10,6 @@ publish = true
 homepage = "https://github.com/pathscale/izumo"
 repository = "https://github.com/pathscale/izumo"
 
+[patch."https://github.com/pathscale/ps-anyrender"]
+ps-anyrender = { version = ">=0.14.0, <1" }
+
