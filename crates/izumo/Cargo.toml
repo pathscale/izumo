@@ -9,8 +9,9 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
-anyrender_vello = { package = "ps-anyrender-vello", version = "^0.14", optional = true }
-anyrender_vello_hybrid = { package = "ps-anyrender-vello-hybrid", version = "^0.10", optional = true }
+anyrender_vello = { package = "ps-anyrender-vello", version = ">=0.15, <1", optional = true }
+anyrender_vello_hybrid = { package = "ps-anyrender-vello-hybrid", version = ">=0.10, <1", optional = true }
+anyrender_tile_wgsl = { package = "ps-anyrender-tile-wgsl", git = "https://github.com/pathscale/ps-anyrender", features = ["wgpu"], optional = true }
 style = { version = "0.20.0", package = "stylo" }
 # Plain defaults, which as of ps-blitz 0.4.4 no longer include `system-fonts`.
 #
@@ -36,7 +37,7 @@ blitz-script = { package = "ps-blitz-script", version = "^0.7.0", default-featur
 blitz-control-protocol = { version = "^0.8.0", default-features = false, optional = true }
 # The window renderer's own alpha mode, which is why this is not optional: the
 # offscreen capture that used to need it here is `blitz-control-protocol`'s.
-anyrender = { package = "ps-anyrender", version = "^0.13" }
+anyrender = { package = "ps-anyrender", version = ">=0.14, <1" }
 peniko = "0.6"
 
 blitz-shell = { package = "ps-blitz-shell", version = "^0.7.0", default-features = false, features = ["clipboard", "svg"], optional = true }
@@ -98,6 +99,7 @@ diagnostics = ["agent-control", "blitz-control-protocol/capture", "debug-control
 # through a compute pass built for arbitrary vector art. The hybrid backend
 # does far less per primitive, which is the same bet GPUI makes.
 hybrid-renderer = ["dep:anyrender_vello_hybrid"]
+tile-wgsl-renderer = ["dep:anyrender_tile_wgsl"]
 # Retained feature names for embedders selecting native shell capabilities.
 devtools = ["runtime", "tauri?/devtools", "tauri-runtime?/devtools"]
 macos-private-api = ["runtime", "tauri?/macos-private-api", "tauri-runtime?/macos-private-api"]

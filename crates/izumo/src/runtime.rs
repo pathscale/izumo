@@ -7,10 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-#[cfg(not(feature = "hybrid-renderer"))]
+#[cfg(all(not(feature = "hybrid-renderer"), not(feature = "tile-wgsl-renderer")))]
 use anyrender_vello::VelloWindowRenderer;
-#[cfg(feature = "hybrid-renderer")]
+#[cfg(all(feature = "hybrid-renderer", not(feature = "tile-wgsl-renderer")))]
 use anyrender_vello_hybrid::VelloHybridWindowRenderer as VelloWindowRenderer;
+#[cfg(feature = "tile-wgsl-renderer")]
+use anyrender_tile_wgsl::TileWindowRenderer as VelloWindowRenderer;
 use blitz_shell::{
     BlitzApplication, BlitzShellProxy, WindowConfig as BlitzShellWindowConfig,
     create_default_event_loop,
@@ -1300,7 +1302,7 @@ impl RuntimeApplication {
             .unwrap_or(peniko::Color::WHITE);
         // A transparent window needs transparent surface compositing and a clear
         // frame. An opaque window uses the embedder's background color.
-        #[cfg(not(feature = "hybrid-renderer"))]
+        #[cfg(all(not(feature = "hybrid-renderer"), not(feature = "tile-wgsl-renderer")))]
         let renderer = if config.transparent {
             VelloWindowRenderer::with_options(
                 anyrender_vello::VelloRendererOptions::default()
@@ -1312,13 +1314,7 @@ impl RuntimeApplication {
                 anyrender_vello::VelloRendererOptions::default().base_color(background_color),
             )
         };
-        // The hybrid pipeline, same decision through its own options type.
-        //
-        // It is the renderer that can carry CSS filters: `anyrender_vello_hybrid`
-        // forwards them to `vello_hybrid`, which renders a filtered layer into an
-        // intermediate texture and applies the filter there. Classic vello has no
-        // filter parameter at all, so a build that wants `filter:` wants this one.
-        #[cfg(feature = "hybrid-renderer")]
+        #[cfg(all(feature = "hybrid-renderer", not(feature = "tile-wgsl-renderer")))]
         let renderer = if config.transparent {
             VelloWindowRenderer::with_options(
                 anyrender_vello_hybrid::VelloHybridRendererOptions::default()
@@ -1329,6 +1325,18 @@ impl RuntimeApplication {
             VelloWindowRenderer::with_options(
                 anyrender_vello_hybrid::VelloHybridRendererOptions::default()
                     .base_color(background_color),
+            )
+        };
+        #[cfg(feature = "tile-wgsl-renderer")]
+        let renderer = if config.transparent {
+            VelloWindowRenderer::with_options(
+                anyrender_tile_wgsl::TileRendererOptions::default()
+                    .composite_alpha_mode(anyrender::CompositeAlphaMode::Transparent)
+                    .base_color(peniko::Color::TRANSPARENT),
+            )
+        } else {
+            VelloWindowRenderer::with_options(
+                anyrender_tile_wgsl::TileRendererOptions::default().base_color(background_color),
             )
         };
         let window =
