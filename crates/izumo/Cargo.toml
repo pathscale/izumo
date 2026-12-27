@@ -57,7 +57,7 @@ tauri-runtime = { version = "^2.13", optional = true }
 tauri-utils = { version = "^2.11", optional = true }
 
 [features]
-default = ["agent-control", "runtime"]
+default = ["agent-control", "runtime", "vello-renderer"]
 # Keep the standalone shell as the default. The adapter is used by Tauri
 # embedders that render their main window through the same native shell.
 tauri-compat = [
@@ -68,12 +68,12 @@ tauri-compat = [
     "dep:windows",
 ]
 # Native windows and the event loop. App and its document-thread ingress live
-# behind this feature; the renderer is enabled only for window consumers.
+# behind this feature; the window renderer backend is selected separately.
 runtime = [
-    "dep:anyrender_vello",
     "dep:blitz-shell",
     "dep:blitz-dom",
 ]
+vello-renderer = ["runtime", "dep:anyrender_vello"]
 # Serve this runtime's own document over the control socket.
 #
 # The surface itself is `blitz-control-protocol`: `engine` is the core that
@@ -98,8 +98,8 @@ diagnostics = ["agent-control", "blitz-control-protocol/capture", "debug-control
 # UI is overwhelmingly rectangles and text, which Vello tessellates and bins
 # through a compute pass built for arbitrary vector art. The hybrid backend
 # does far less per primitive, which is the same bet GPUI makes.
-hybrid-renderer = ["dep:anyrender_vello_hybrid"]
-tile-wgsl-renderer = ["dep:anyrender_tile_wgsl"]
+hybrid-renderer = ["runtime", "dep:anyrender_vello_hybrid"]
+tile-wgsl-renderer = ["runtime", "dep:anyrender_tile_wgsl"]
 # Retained feature names for embedders selecting native shell capabilities.
 devtools = ["runtime", "tauri?/devtools", "tauri-runtime?/devtools"]
 macos-private-api = ["runtime", "tauri?/macos-private-api", "tauri-runtime?/macos-private-api"]
